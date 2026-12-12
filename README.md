@@ -4,7 +4,7 @@
 **数据来源于公开Whois信息，仅供参考。**
 
 ## 版本信息
-- **当前版本**：v1.0.1 测试版
+- **当前版本**：v1.0.1 正式版
 ## 接口基本信息
 #### 前端示例：[https://whois.tiking.top/](https://whois.tiking.top/)
 #### 接口文档：[https://whois.tiking.top/docs](https://whois.tiking.top/docs)
