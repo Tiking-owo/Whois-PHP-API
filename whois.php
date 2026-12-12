@@ -204,7 +204,12 @@ if (!empty($parsed_info['creation_time']) && !empty($parsed_info['expiration_tim
 } else {
     if ($rdap_available !== null) {
         $is_available = $rdap_available;
-    } elseif (preg_implode_check(['no match', 'not found', 'no found', 'free', 'available', 'no entries found', 'no data found'], $raw_data)) {
+    } elseif (preg_implode_check([
+        'no match', 'not found', 'no found', 'free', 'available',
+        'no entries found', 'no data found', 'not registered',
+        'status: free', 'no object found', 'domain not found',
+        'the queried object does not exist'
+    ], $raw_data)) {
         $is_available = 1;
     } else {
         $is_available = 0; 
@@ -567,7 +572,15 @@ function query_whois_socket($server, $query, $retries = 1) {
 
         stream_set_timeout($fp, 5);
 
-        $send_query = ($server === 'whois.verisign-grs.com') ? ("=" . $query) : $query;
+        if ($server === 'whois.verisign-grs.com') {
+            $send_query = "=" . $query;
+        } elseif ($server === 'whois.jprs.jp') {
+            $send_query = $query . "/e";
+        } elseif ($server === 'whois.denic.de') {
+            $send_query = "-T dn,ace " . $query;
+        } else {
+            $send_query = $query;
+        }
         fwrite($fp, $send_query . "\r\n");
 
         $out = "";
@@ -658,29 +671,39 @@ function parse_whois_text($raw, $suffix) {
         '/Registration Time:\s*(.*)/i',
         '/Created On:\s*(.*)/i',
         '/Registered on:\s*(.*)/i',
+        '/Registered Date\s*:\s*(.*)/i',
         '/Record created on\s*(.*)/i',
-        '/^created:\s*(.*)/im'
+        '/\[Created on\]\s*(.*)/i',
+        '/^Created:\s*(.*)/im'
     ];
     
     $expiration_patterns = [
         '/Registry Expiry Date:\s*(.*)/i',
         '/Registrar Registration Expiration Date:\s*(.*)/i',
         '/Expiration Time:\s*(.*)/i',
-        '/Expiration Date:\s*(.*)/i',
+        '/Expiration Date\s*:\s*(.*)/i',
         '/Expiry Date:\s*(.*)/i',
+        '/Renewal date:\s*(.*)/i',
         '/Record expires on\s*(.*)/i',
+        '/\[Expires on\]\s*(.*)/i',
+        '/^Expire Date:\s*(.*)/im',
+        '/^expires:\s*(.*)/im',
         '/^paid-till:\s*(.*)/im'
     ];
     
     $status_patterns = [
         '/Domain Status:\s*(.*)/i',
+        '/Registration status:\s*(.*)/i',
+        '/\[State\]\s*(.*)/i',
         '/^Status:\s*(.*)/im',
         '/^state:\s*(.*)/im'
     ];
     
     $ns_patterns = [
         '/Name Server:\s*([^\s\r\n]*)/i',
-        '/Nserver:\s*([^\s\r\n]*)/i'
+        '/Nserver:\s*([^\s\r\n]*)/i',
+        '/\[Name Server\]\s*([^\s\r\n]*)/i',
+        '/Host Name\s*:\s*([^\s\r\n]*)/i'
     ];
 
     $registrant_patterns = ['/Registrant Name:\s*(.*)/i', '/Registrant:\s*(.*)/i'];
@@ -709,9 +732,9 @@ function parse_whois_text($raw, $suffix) {
     }
     $domain_status = array_values(array_unique($domain_status));
     
-    // 解析 Name Server（兼容标准单行字段及 TWNIC 多行块格式）
+    // 解析 Name Server（兼容标准单行字段及 TWNIC / Nominet / NIC.it 多行块格式）
     $ns_array = match_field_multi($ns_patterns, $raw);
-    if (empty($ns_array) && preg_match('/Domain servers in listed order:\s*\r?\n((?:[ \t]+[^\r\n]+\r?\n?)+)/i', $raw, $ns_block)) {
+    if (empty($ns_array) && preg_match('/(?:Domain servers in listed order|Name servers|Nameservers):?\s*\r?\n((?:[ \t]+[^\r\n]+\r?\n?)+)/i', $raw, $ns_block)) {
         $lines = preg_split('/\r?\n/', trim($ns_block[1]));
         foreach ($lines as $line) {
             $parts = preg_split('/\s+/', trim($line));
