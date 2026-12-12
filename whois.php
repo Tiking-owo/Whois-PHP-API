@@ -204,11 +204,13 @@ if (!empty($parsed_info['creation_time']) && !empty($parsed_info['expiration_tim
 } else {
     if ($rdap_available !== null) {
         $is_available = $rdap_available;
+    } elseif (!empty($parsed_info['name_server']) || !empty($parsed_info['expiration_time']) || !empty($parsed_info['creation_time']) || !empty($parsed_info['registrar_name'])) {
+        // 只要提取到了 NS、时间或注册商等有效注册信息，说明域名已注册，避免被免责声明中的 "free/available" 误判
+        $is_available = 0;
     } elseif (preg_implode_check([
-        'no match', 'not found', 'no found', 'free', 'available',
+        'no match', 'not found', 'no found', 'status: free', 'status: available',
         'no entries found', 'no data found', 'not registered',
-        'status: free', 'no object found', 'domain not found',
-        'the queried object does not exist'
+        'no object found', 'domain not found', 'the queried object does not exist'
     ], $raw_data)) {
         $is_available = 1;
     } else {
@@ -651,6 +653,8 @@ function parse_whois_date($date_str) {
     }
     // 去除 TWNIC 等附带的括号时区说明，如 "(UTC+8)"
     $cleaned = preg_replace('/\s*\([^)]*\)\s*$/', '', trim($date_str));
+    // 兼容 .kr 等使用的 "2020. 01. 02." 或 "2020.01.02" 格式
+    $cleaned = preg_replace('/^(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})\.?$/', '$1-$2-$3', $cleaned);
     $timestamp = strtotime($cleaned);
     return $timestamp ? date('Y-m-d H:i:s', $timestamp) : "";
 }
