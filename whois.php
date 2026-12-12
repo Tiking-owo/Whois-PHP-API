@@ -132,29 +132,54 @@ if (file_exists($limit_file)) {
 @file_put_contents($limit_file, $now_time, LOCK_EX); // 更新当前 IP 的最后访问时间
 // =========================================================================================
 
-// 4. 获取 WHOIS 服务器地址
+// 4. 获取 WHOIS 服务器地址，优先 43 端口 WHOIS，无 WHOIS 或连接失败时自动回退 RDAP（覆盖 .dev / .google 等）
 $whois_server = get_whois_server($suffix);
+$raw_data = "";
+$parsed_info = null;
+$rdap_available = null;
 
-// 5. 发送 Socket 请求获取原始数据
-$raw_data = query_whois_socket($whois_server, $domain);
+if (!empty($whois_server)) {
+    $raw_data = query_whois_socket($whois_server, $domain);
+}
 
-if (!$raw_data || strpos($raw_data, 'Error:') === 0) {
+if (empty($whois_server) || !$raw_data || strpos($raw_data, 'Error:') === 0) {
+    $rdap_url = get_rdap_server($suffix);
+    if (!empty($rdap_url)) {
+        $rdap_res = query_rdap_domain($rdap_url, $domain);
+        if ($rdap_res['ok']) {
+            $whois_server = parse_url($rdap_url, PHP_URL_HOST) ?: $rdap_url;
+            $raw_data = $rdap_res['raw'];
+            $parsed_info = $rdap_res['parsed'];
+            $rdap_available = $rdap_res['is_available'];
+        }
+    }
+}
+
+// 若 RDAP 也未覆盖且前面未拿到 WHOIS 服务器，兜底尝试 whois.nic.<suffix>
+if ($parsed_info === null && empty($whois_server)) {
+    $whois_server = "whois.nic." . $suffix;
+    $raw_data = query_whois_socket($whois_server, $domain);
+}
+
+if ($parsed_info === null && (!$raw_data || strpos($raw_data, 'Error:') === 0)) {
     http_response_code(502);
     echo json_encode([
         'status' => 0,
-        'error' => 'Failed to connect to WHOIS server: ' . $whois_server
+        'error' => 'Failed to connect to WHOIS/RDAP server for .' . $suffix
     ], JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT);
     exit;
 }
 
-// 6. 解析原始数据
-$parsed_info = parse_whois_text($raw_data, $suffix);
+// 6. 解析原始数据（若非 RDAP 结果则走文本正则解析）
+if ($parsed_info === null) {
+    $parsed_info = parse_whois_text($raw_data, $suffix);
+}
 
 // 7. 计算生命周期与状态判定
 $creation_days = 0;
 $valid_days = 0;
 $is_expire = 0;
-$is_available = 1; 
+$is_available = ($rdap_available !== null) ? $rdap_available : 1;
 
 $current_date = new DateTime();
 
@@ -177,7 +202,9 @@ if (!empty($parsed_info['creation_time']) && !empty($parsed_info['expiration_tim
         // 时间解析异常兜底
     }
 } else {
-    if (preg_implode_check(['no match', 'not found', 'no found', 'free', 'available', 'no entries found', 'no data found'], $raw_data)) {
+    if ($rdap_available !== null) {
+        $is_available = $rdap_available;
+    } elseif (preg_implode_check(['no match', 'not found', 'no found', 'free', 'available', 'no entries found', 'no data found'], $raw_data)) {
         $is_available = 1;
     } else {
         $is_available = 0; 
@@ -231,19 +258,54 @@ exit;
  */
 function get_whois_server($suffix) {
     $common_servers = [
-        'com' => 'whois.verisign-grs.com',
-        'net' => 'whois.verisign-grs.com',
-        'cc'  => 'whois.nic.cc',
-        'cn'  => 'whois.cnnic.cn',
-        'org' => 'whois.pir.org',
-        'info'=> 'whois.afilias.net',
-        'biz' => 'whois.nic.biz',
-        'top' => 'whois.nic.top',
-        'xyz' => 'whois.nic.xyz',
-        'hk'  => 'whois.hkirc.hk',
-        'tw'  => 'whois.twnic.net.tw',
-        'ru'  => 'whois.tcinet.ru',
-        'su'  => 'whois.tcinet.ru'
+        'com'   => 'whois.verisign-grs.com',
+        'net'   => 'whois.verisign-grs.com',
+        'org'   => 'whois.pir.org',
+        'info'  => 'whois.afilias.net',
+        'biz'   => 'whois.nic.biz',
+        'cc'    => 'whois.nic.cc',
+        'cn'    => 'whois.cnnic.cn',
+        'hk'    => 'whois.hkirc.hk',
+        'tw'    => 'whois.twnic.net.tw',
+        'ru'    => 'whois.tcinet.ru',
+        'su'    => 'whois.tcinet.ru',
+        'top'   => 'whois.nic.top',
+        'xyz'   => 'whois.nic.xyz',
+        'io'    => 'whois.nic.io',
+        'ai'    => 'whois.nic.ai',
+        'me'    => 'whois.nic.me',
+        'tv'    => 'whois.nic.tv',
+        'co'    => 'whois.registry.co',
+        'uk'    => 'whois.nic.uk',
+        'de'    => 'whois.denic.de',
+        'jp'    => 'whois.jprs.jp',
+        'kr'    => 'whois.kr',
+        'fr'    => 'whois.nic.fr',
+        'au'    => 'whois.auda.org.au',
+        'ca'    => 'whois.cira.ca',
+        'nl'    => 'whois.domain-registry.nl',
+        'eu'    => 'whois.eu',
+        'sg'    => 'whois.sgnic.sg',
+        'vip'   => 'whois.nic.vip',
+        'club'  => 'whois.nic.club',
+        'shop'  => 'whois.nic.shop',
+        'site'  => 'whois.nic.site',
+        'online'=> 'whois.nic.online',
+        'tech'  => 'whois.nic.tech',
+        'store' => 'whois.nic.store',
+        'cloud' => 'whois.nic.cloud',
+        'icu'   => 'whois.nic.icu',
+        'fun'   => 'whois.nic.fun',
+        'pro'   => 'whois.nic.pro',
+        'live'  => 'whois.nic.live',
+        'wiki'  => 'whois.nic.wiki',
+        'blog'  => 'whois.nic.blog',
+        'art'   => 'whois.nic.art',
+        'moe'   => 'whois.nic.moe',
+        'gg'    => 'whois.gg',
+        'la'    => 'whois.nic.la',
+        'sh'    => 'whois.nic.sh',
+        'ac'    => 'whois.nic.ac'
     ];
     
     if (isset($common_servers[$suffix])) {
@@ -254,19 +316,233 @@ function get_whois_server($suffix) {
     $iana_cache_file = CACHE_DIR . 'iana_' . md5($suffix);
     if (file_exists($iana_cache_file) && (time() - filemtime($iana_cache_file)) < 86400) {
         $cached_server = trim((string) @file_get_contents($iana_cache_file));
-        if (!empty($cached_server)) {
+        if ($cached_server === 'NONE') {
+            return '';
+        }
+        if (!empty($cached_server) && strpos($cached_server, ':') === false) {
             return $cached_server;
         }
     }
     
     $iana_raw = query_whois_socket('whois.iana.org', $suffix);
-    if ($iana_raw && preg_match('/whois:\s+([^\s]+)/i', $iana_raw, $matches)) {
-        $server = trim($matches[1]);
-        @file_put_contents($iana_cache_file, $server, LOCK_EX);
-        return $server;
+    if ($iana_raw && strpos($iana_raw, 'Error:') !== 0) {
+        // 仅匹配同一行的水平空白，避免 whois: 为空时跨行误匹配成下一行的 status:
+        if (preg_match('/^whois:[ \t]+([^\s]+)/im', $iana_raw, $matches)) {
+            $server = trim($matches[1]);
+            @file_put_contents($iana_cache_file, $server, LOCK_EX);
+            return $server;
+        }
+        // IANA 明确无 43 端口 WHOIS 服务器（如 .dev / .google 等纯 RDAP 域）
+        @file_put_contents($iana_cache_file, 'NONE', LOCK_EX);
+        return '';
     }
     
-    return "whois.nic." . $suffix;
+    return '';
+}
+
+/**
+ * 辅助函数：通过 HTTP GET 请求获取 JSON/文本
+ */
+function http_get_request($url) {
+    if (function_exists('curl_init')) {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_TIMEOUT        => 8,
+            CURLOPT_HTTPHEADER     => [
+                'Accept: application/rdap+json, application/json',
+                'User-Agent: Whois-PHP-API/1.0'
+            ]
+        ]);
+        $body = curl_exec($ch);
+        $code = (int) curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $err = curl_error($ch);
+        curl_close($ch);
+        if ($body === false && !empty($err)) {
+            return ['code' => 0, 'body' => ''];
+        }
+        return ['code' => $code, 'body' => (string) $body];
+    }
+
+    $ctx = stream_context_create([
+        'http' => [
+            'method'        => 'GET',
+            'timeout'       => 8,
+            'ignore_errors' => true,
+            'header'        => "Accept: application/rdap+json, application/json\r\nUser-Agent: Whois-PHP-API/1.0\r\n"
+        ]
+    ]);
+    $body = @file_get_contents($url, false, $ctx);
+    $code = 0;
+    if (isset($http_response_header[0]) && preg_match('/HTTP\/\S+\s+(\d{3})/', $http_response_header[0], $m)) {
+        $code = (int) $m[1];
+    }
+    return ['code' => $code, 'body' => $body !== false ? $body : ''];
+}
+
+/**
+ * 辅助函数：从 IANA RDAP 引导表获取后缀对应的 RDAP 接口地址
+ */
+function get_rdap_server($suffix) {
+    $bootstrap_file = CACHE_DIR . 'iana_rdap_dns.json';
+    $json_raw = '';
+
+    if (file_exists($bootstrap_file) && (time() - filemtime($bootstrap_file)) < 86400) {
+        $json_raw = (string) @file_get_contents($bootstrap_file);
+    }
+
+    if (empty($json_raw)) {
+        $res = http_get_request('https://data.iana.org/rdap/dns.json');
+        if ($res['code'] === 200 && !empty($res['body'])) {
+            $json_raw = $res['body'];
+            @file_put_contents($bootstrap_file, $json_raw, LOCK_EX);
+        } elseif (file_exists($bootstrap_file)) {
+            $json_raw = (string) @file_get_contents($bootstrap_file);
+        }
+    }
+
+    if (empty($json_raw)) {
+        return '';
+    }
+
+    $data = json_decode($json_raw, true);
+    if (!is_array($data) || empty($data['services'])) {
+        return '';
+    }
+
+    foreach ($data['services'] as $service) {
+        if (!empty($service[0]) && !empty($service[1]) && in_array($suffix, $service[0], true)) {
+            return rtrim($service[1][0], '/') . '/';
+        }
+    }
+
+    return '';
+}
+
+/**
+ * 辅助函数：查询并解析 RDAP 接口返回的域名信息
+ */
+function query_rdap_domain($rdap_base, $domain) {
+    $url = rtrim($rdap_base, '/') . '/domain/' . rawurlencode($domain);
+    $res = http_get_request($url);
+
+    if ($res['code'] === 404) {
+        return [
+            'ok'           => true,
+            'is_available' => 1,
+            'raw'          => $res['body'] ?: 'Not Found (RDAP 404)',
+            'parsed'       => [
+                'registrar_name'   => '',
+                'creation_time'    => '',
+                'expiration_time'  => '',
+                'domain_status'    => [],
+                'name_server'      => [],
+                'registrant_name'  => '',
+                'registrant_email' => ''
+            ]
+        ];
+    }
+
+    if ($res['code'] !== 200 || empty($res['body'])) {
+        return ['ok' => false];
+    }
+
+    $json = json_decode($res['body'], true);
+    if (!is_array($json)) {
+        return ['ok' => false];
+    }
+
+    $creation_time = '';
+    $expiration_time = '';
+    if (!empty($json['events']) && is_array($json['events'])) {
+        foreach ($json['events'] as $event) {
+            $action = strtolower($event['eventAction'] ?? '');
+            $date = $event['eventDate'] ?? '';
+            if ($action === 'registration' && empty($creation_time)) {
+                $creation_time = parse_whois_date($date);
+            } elseif ($action === 'expiration' && empty($expiration_time)) {
+                $expiration_time = parse_whois_date($date);
+            }
+        }
+    }
+
+    $domain_status = [];
+    if (!empty($json['status']) && is_array($json['status'])) {
+        foreach ($json['status'] as $st) {
+            if (!is_string($st) || trim($st) === '') continue;
+            // 将 RDAP 空格分隔状态（如 "client transfer prohibited"）转为标准驼峰格式
+            $parts = preg_split('/\s+/', trim($st));
+            $camel = strtolower(array_shift($parts));
+            foreach ($parts as $p) {
+                $camel .= ucfirst(strtolower($p));
+            }
+            $domain_status[] = $camel;
+        }
+        $domain_status = array_values(array_unique($domain_status));
+    }
+
+    $name_server = [];
+    if (!empty($json['nameservers']) && is_array($json['nameservers'])) {
+        foreach ($json['nameservers'] as $ns) {
+            if (!empty($ns['ldhName'])) {
+                $name_server[] = strtolower(rtrim(trim($ns['ldhName']), '.'));
+            }
+        }
+        $name_server = array_values(array_unique(array_filter($name_server)));
+    }
+
+    $registrar_name = '';
+    $registrant_name = '';
+    $registrant_email = '';
+    if (!empty($json['entities']) && is_array($json['entities'])) {
+        foreach ($json['entities'] as $entity) {
+            $roles = $entity['roles'] ?? [];
+            $vcard = $entity['vcardArray'][1] ?? [];
+            $fn = '';
+            $email = '';
+            if (is_array($vcard)) {
+                foreach ($vcard as $prop) {
+                    if (!is_array($prop) || count($prop) < 4) continue;
+                    if ($prop[0] === 'fn' && is_string($prop[3])) {
+                        $fn = trim($prop[3]);
+                    } elseif ($prop[0] === 'email' && is_string($prop[3])) {
+                        $email = trim($prop[3]);
+                    }
+                }
+            }
+            if (in_array('registrar', $roles, true) && empty($registrar_name) && !empty($fn)) {
+                $registrar_name = $fn;
+            }
+            if (in_array('registrant', $roles, true)) {
+                if (empty($registrant_name) && !empty($fn)) $registrant_name = $fn;
+                if (empty($registrant_email) && !empty($email)) $registrant_email = $email;
+            }
+        }
+    }
+
+    if (preg_implode_check(['REDACTED', 'Privacy', 'WhoisGuard', 'SuperPrivacy', 'Protected', 'grs-whois', 'Private Person'], $registrant_name)) {
+        $registrant_name = '';
+    }
+    if (preg_implode_check(['redacted', 'privacy', 'whoisguard', 'anonym'], $registrant_email)) {
+        $registrant_email = '';
+    }
+
+    return [
+        'ok'           => true,
+        'is_available' => 0,
+        'raw'          => json_encode($json, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT),
+        'parsed'       => [
+            'registrar_name'   => $registrar_name,
+            'creation_time'    => $creation_time,
+            'expiration_time'  => $expiration_time,
+            'domain_status'    => $domain_status,
+            'name_server'      => $name_server,
+            'registrant_name'  => $registrant_name,
+            'registrant_email' => $registrant_email
+        ]
+    ];
 }
 
 /**
